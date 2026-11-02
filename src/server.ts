@@ -1002,6 +1002,9 @@ export function createServer(
       resourceServerUrl,
       scopesSupported: config.oauth.scopes,
       resourceName: "DevSpace",
+      // Hosts such as Claude never re-register when a secret expires, so an expiring secret
+      // silently breaks refresh after the SDK's default 30 days.
+      clientRegistrationOptions: { clientSecretExpirySeconds: 0 },
     }),
   );
 

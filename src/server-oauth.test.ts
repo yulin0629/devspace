@@ -121,3 +121,65 @@ test("HTTP MCP enforces canonical and exact alias bearer resources", async (t) =
     if (accepted) assert.match(body, /"serverInfo"/);
   }
 });
+
+test("HTTP OAuth keeps confidential client secrets from expiring", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "devspace-http-client-secret-"));
+  const config = loadConfig(writeTestDevspaceConfig(join(root, "config"), {
+    server: { publicBaseUrl: "https://agent.example.com" },
+    storage: { stateDir: join(root, "state") },
+    workspaces: { allowedRoots: [root] },
+    logging: { level: "silent" },
+  }));
+  const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect";
+  const now = Math.floor(Date.now() / 1000);
+  const refreshToken = "legacy-refresh-token";
+  const store = new SqliteOAuthStore(config.stateDir);
+  const legacy = store.registerClient({
+    redirect_uris: [redirectUri],
+    token_endpoint_auth_method: "client_secret_post",
+    client_secret: "legacy-client-secret",
+    client_secret_expires_at: now - 60,
+  }, config.oauth.allowedRedirectHosts);
+  store.saveRefreshToken(createHash("sha256").update(refreshToken).digest("base64url"), {
+    clientId: legacy.client_id, scopes: ["devspace"],
+    expiresAt: now + 3600, resource: "https://agent.example.com/mcp",
+  });
+  store.close();
+  const running = createServer(config);
+  const listener = running.app.listen(0, "127.0.0.1");
+  t.after(async () => {
+    await running.close();
+    listener.closeAllConnections();
+    await new Promise<void>((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
+    await rm(root, { recursive: true, force: true });
+  });
+  await once(listener, "listening");
+  const address = listener.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  const refreshed = await fetch(`${baseUrl}/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+      client_id: legacy.client_id,
+      client_secret: "legacy-client-secret",
+    }),
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(refreshed.status, 200, await refreshed.clone().text());
+  assert.ok(((await refreshed.json()) as { refresh_token?: string }).refresh_token);
+
+  const registered = await fetch(`${baseUrl}/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ redirect_uris: [redirectUri], token_endpoint_auth_method: "client_secret_post" }),
+    signal: AbortSignal.timeout(5000),
+  });
+  const client = (await registered.json()) as { client_secret?: string; client_secret_expires_at?: number };
+  assert.equal(registered.status, 201, JSON.stringify(client));
+  assert.ok(client.client_secret);
+  assert.equal(client.client_secret_expires_at, 0);
+});

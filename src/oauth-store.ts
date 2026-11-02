@@ -43,6 +43,7 @@ export class SqliteOAuthStore {
   constructor(stateDir: string) {
     this.database = openDatabase(stateDir);
     this.deleteExpiredTokens(Math.floor(Date.now() / 1000));
+    this.clearClientSecretExpiry();
   }
 
   getClient(clientId: string): OAuthClientInformationFull | undefined {
@@ -184,6 +185,17 @@ export class SqliteOAuthStore {
   private deleteExpiredTokens(nowSeconds: number): void {
     this.database.sqlite.prepare("delete from oauth_access_tokens where expires_at < ?").run(nowSeconds);
     this.database.sqlite.prepare("delete from oauth_refresh_tokens where expires_at < ?").run(nowSeconds);
+  }
+
+  // Clients registered before secrets stopped expiring keep the SDK's 30-day deadline.
+  private clearClientSecretExpiry(): void {
+    this.database.sqlite
+      .prepare(
+        `update oauth_clients
+         set client_json = json_set(client_json, '$.client_secret_expires_at', 0)
+         where json_extract(client_json, '$.client_secret_expires_at') > 0`,
+      )
+      .run();
   }
 }
 
