@@ -136,8 +136,26 @@ before use.
 
 Legacy project paths such as `.pi/skills` can be added to `skills.paths` when needed.
 
-When `open_workspace` returns matching skills, the model reads the advertised
-skill path before following that skill. For early testing,
+The initial `open_workspace` skill catalog is compact and may omit skills.
+Use `list_skills` with the same `workspace_id` to search the full discovered
+catalog by a case-insensitive substring of the skill name or description:
+
+```json
+{
+  "workspace_id": "<workspace_id>",
+  "query": "agent"
+}
+```
+
+Omit `query` to browse all discoverable skills. Each response contains
+`skills`, `total`, and `next_offset` if more results are available. Pass
+`next_offset` as `offset` on the next request with the same query; the default
+and maximum page size is 20. Skills that disallow model invocation are not
+listed. When skills are disabled, the catalog is empty.
+
+Read the returned skill path before following a skill. This works for skills
+omitted from the initial response and for reused checkout workspaces, without
+reopening the workspace or searching the filesystem. For early testing,
 `DEVSPACE_EXPERIMENTAL_SKILL_URIS=1` replaces physical skill paths with
 `skills://<name>` URIs; bundled resources then use
 `skills://<name>/<relative-path>`.
@@ -150,15 +168,24 @@ delegation would help. Set it to `preload` to include those instructions in the
 initial `open_workspace` result instead. The skill teaches the minimal
 `devspace agents targets`, `devspace agents ls`, `devspace agents run`,
 `devspace agents continue`, `devspace agents show`, and `devspace agents wait`
-workflow. The catalog
-comes from `open_workspace`; `devspace agents ls` lists existing subagent
-sessions for that workspace.
+workflow. The agent provider/profile catalog comes from `open_workspace`;
+`devspace agents ls` lists existing subagent sessions for that workspace.
+The initial workspace instruction points to the managed skill when available,
+and a reused workspace retains the on-demand discovery entry point.
+
+Before host-local delegation, discover and read any applicable host-specific
+workflow using `list_skills`. Provider availability does not establish
+authentication. Shells and a running agent daemon may have different
+environments; follow the host's documented launch and recovery instructions.
+Check credential presence only, never credential values. Do not change host
+configuration or restart a shared service to resolve an authentication failure.
 
 ## Tool Names
 
 The Claude surface exposes these tool names:
 
 - `open_workspace`
+- `list_skills`
 - `read`
 - `write`
 - `edit`
@@ -168,6 +195,7 @@ The Claude surface exposes these tool names:
 DevSpace uses the Codex-style surface by default. It exposes:
 
 - `open_workspace`
+- `list_skills`
 - `read`
 - `apply_patch`
 - `exec_command`

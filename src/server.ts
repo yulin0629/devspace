@@ -145,7 +145,8 @@ function serverInstructions(
     ? `When ${toolNames.openWorkspace} returns available skills and a task matches one, use ${toolNames.read} with the returned ${skillReferenceLabel(config)} before proceeding. `
     : "";
   const agents = `Follow instructions returned by ${toolNames.openWorkspace}. Before working under a path listed in available_agents_files, use ${toolNames.read} to inspect that instruction file and follow it. `;
-  const common = `Call ${toolNames.openWorkspace} when starting work in a project folder or isolated worktree without a usable workspace_id, then reuse the returned workspace_id for subsequent operations in that workspace.`;
+  const common = `Call ${toolNames.openWorkspace} when starting work in a project folder or isolated worktree without a usable workspace_id, then reuse the returned workspace_id for subsequent operations in that workspace.`
+    + (config.skillsEnabled ? " Use list_skills to find relevant or omitted skills in that workspace, then read the returned path before following a skill." : "");
 
   return `${machineInstruction(config)}${common} ${toolSurface.instructions({ agents, skills })}${artifactInstruction}${showChangesInstruction}`;
 }
@@ -446,7 +447,8 @@ function registerMcpSurface(
     {
       title: "Open workspace",
       description:
-        "Start work in a project directory or isolated worktree when no usable workspace_id exists for it. During continued work, reuse the existing workspace_id instead of calling this tool again. By default this uses the actual checkout; set mode=\"worktree\" for isolated or parallel work.",
+        "Start work in a project directory or isolated worktree when no usable workspace_id exists for it. During continued work, reuse the existing workspace_id instead of calling this tool again. By default this uses the actual checkout; set mode=\"worktree\" for isolated or parallel work."
+        + (config.skillsEnabled ? " Use list_skills with the returned workspace_id to discover relevant or omitted skills, and read the returned path before following them." : ""),
       inputSchema: {
         path: z
           .string()
@@ -575,9 +577,21 @@ function registerMcpSurface(
         includeBootstrapContext && instructionDiscoveryLimited
           ? "Instruction discovery limited by depth, directory, or Git scan limits." : undefined,
       ].filter(Boolean).join(" ");
-      const discoveryAdvice = contextSummary
-        ? `${contextSummary} Open the relevant subdirectory for a focused catalog; use the shell to inspect instruction or skill files not listed here.`
-        : undefined;
+      const discoveryAdvice = [
+        contextSummary,
+        omittedInstructions || (includeBootstrapContext && instructionDiscoveryLimited)
+          ? "Read known nested instruction paths or open the relevant subdirectory for a focused instruction catalog."
+          : undefined,
+      ].filter(Boolean).join(" ");
+      const navigation = [
+        config.skillsEnabled
+          ? "Use list_skills with this workspace_id to discover relevant or omitted skills, then read the returned path before following them. For host-local agent delegation, search for the applicable host workflow before launching a provider. Provider availability does not establish authentication."
+          : undefined,
+        config.skillsEnabled && subagentsSkill && !subagentsSkill.disableModelInvocation
+          && !(preloadSubagents && includeBootstrapContext)
+          ? `For DevSpace delegation, read the subagents skill at "${config.experimentalSkillUris ? formatSkillUri(subagentsSkill) : formatPathForPrompt(subagentsSkill.filePath)}".`
+          : undefined,
+      ].filter(Boolean).join("\n");
       const cardInstruction = config.skillsEnabled
         ? `Use this workspace_id for subsequent work in this project. Keep reusing it while working in this project. Follow loaded agents_files instructions. Before working under a path listed in available_agents_files, read that instruction file. When a task matches an available skill in skills, read its ${skillReferenceLabel(config)} before proceeding.`
         : "Use this workspace_id for subsequent work in this project. Keep reusing it while working in this project. Follow loaded agents_files instructions. Before working under a path listed in available_agents_files, read that instruction file.";
@@ -590,13 +604,13 @@ function registerMcpSurface(
         : workspace.mode === "worktree"
           ? "Use this workspace_id for subsequent work in this isolated worktree. Keep reusing it while working in this worktree. Follow the project instructions, nested instruction files, skills, and agent profiles returned for it."
           : cardInstruction;
-      const instruction = preloadedSubagentInstructions && includeBootstrapContext
-        ? [
-            workspaceInstruction,
-            "Subagent workflow instructions:",
-            preloadedSubagentInstructions,
-          ].join("\n\n")
-        : workspaceInstruction;
+      const instruction = [
+        workspaceInstruction,
+        navigation,
+        ...(preloadedSubagentInstructions && includeBootstrapContext
+          ? ["Subagent workflow instructions:", preloadedSubagentInstructions]
+          : []),
+      ].filter(Boolean).join("\n\n");
       const resultContent: ToolContent[] = [
         {
           type: "text" as const,
@@ -608,6 +622,7 @@ function registerMcpSurface(
                 : `Opened workspace ${workspace.id}.`,
             `Root: ${workspace.root}`,
             `Mode: ${workspace.mode}`,
+            instruction,
             workspace.worktree?.dirtySource
               ? "Source checkout has uncommitted changes that are not part of this worktree."
               : undefined,
@@ -628,7 +643,6 @@ function registerMcpSurface(
             visibleAgents.length > 0
               ? `Available subagent profiles: ${visibleAgents.map(formatVisibleAgent).join(", ")}`
               : undefined,
-            instruction,
           ].filter(Boolean).join("\n"),
         },
       ];
@@ -658,7 +672,7 @@ function registerMcpSurface(
             agentProviders: cardAgentProviders,
             agents: cardAgents,
             review,
-            instruction: cardInstruction,
+            instruction: [cardInstruction, navigation].filter(Boolean).join("\n\n"),
             summary: {
               mode: workspace.mode,
               agentsFiles: cardAgentsFiles.length,
@@ -695,6 +709,56 @@ function registerMcpSurface(
   );
 
   registrationTarget.registerTool(
+    "list_skills",
+    {
+      title: "Discover workspace skills",
+      description:
+        "Search or page through discoverable skills using an existing workspace_id, including skills omitted from open_workspace. Read the returned path before following a skill. Returns an empty catalog when skills are disabled.",
+      inputSchema: {
+        workspace_id: z.string().describe(workspaceIdDescription),
+        query: z.string().max(200).optional().describe("Case-insensitive substring of the skill name or description. Omit to list all skills."),
+        offset: z.number().int().nonnegative().optional().describe("Zero-based offset; use next_offset from the previous page. Defaults to 0."),
+        limit: z.number().int().min(1).max(MAX_MODEL_SKILLS).optional().describe("Maximum number of skills to return. Defaults to 20."),
+      },
+      outputSchema: {
+        skills: z.array(workspaceSkillOutputSchema),
+        total: z.number().int().nonnegative(),
+        next_offset: z.number().int().nonnegative().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ workspace_id, query, offset = 0, limit = MAX_MODEL_SKILLS }) => {
+      const startedAt = performance.now();
+      const workspace = await workspaces.getWorkspace(workspace_id);
+      const search = (query ?? "").trim().toLowerCase();
+      const matches = (config.skillsEnabled ? workspace.skills : [])
+        .filter((skill) => !skill.disableModelInvocation)
+        .filter((skill) => `${skill.name} ${skill.description}`.toLowerCase().includes(search));
+      const skills = matches.slice(offset, offset + limit).map((skill) => ({
+        name: skill.name,
+        description: skill.description.slice(0, MAX_CARD_SKILL_DESCRIPTION),
+        path: config.experimentalSkillUris ? formatSkillUri(skill) : formatPathForPrompt(skill.filePath),
+      }));
+      const nextOffset = offset + skills.length;
+      const result = {
+        skills,
+        total: matches.length,
+        ...(nextOffset < matches.length ? { next_offset: nextOffset } : {}),
+      };
+      logToolCall(config, {
+        tool: "list_skills",
+        workspaceId: workspace.id,
+        success: true,
+        durationMs: Math.round(performance.now() - startedAt),
+      });
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(result) }],
+        structuredContent: result,
+      };
+    },
+  );
+
+  registrationTarget.registerTool(
     toolNames.read,
     {
       title: "Read file",
@@ -703,7 +767,7 @@ function registerMcpSurface(
           "Read all or part of a file in a workspace.",
           "Use this tool to inspect relevant AGENTS.md or CLAUDE.md files listed by open_workspace before working in nested directories.",
           config.skillsEnabled
-            ? `If available skills were returned and a task matches one, read the returned ${skillReferenceLabel(config)} before proceeding.`
+            ? `If a skill from open_workspace or list_skills matches a task, read the returned ${skillReferenceLabel(config)} before proceeding.`
             : "",
         ]
           .filter(Boolean)
@@ -716,7 +780,7 @@ function registerMcpSurface(
           .string()
           .describe(
             config.skillsEnabled
-              ? `File path relative to the workspace root, or a ${skillReferenceLabel(config)} returned by open_workspace.`
+              ? `File path relative to the workspace root, or a ${skillReferenceLabel(config)} returned by open_workspace or list_skills.`
               : "File path to read, relative to the workspace root.",
           ),
         offset: z

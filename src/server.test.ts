@@ -28,11 +28,11 @@ test("tool modes expose the expected host-facing tool surface", async (t) => {
   }> = [
     {
       mode: "claude",
-      expected: ["open_workspace", "read", "write", "edit", "bash", "show_changes"],
+      expected: ["open_workspace", "list_skills", "read", "write", "edit", "bash", "show_changes"],
     },
     {
       mode: "codex",
-      expected: ["open_workspace", "read", "apply_patch", "exec_command", "write_stdin", "show_changes"],
+      expected: ["open_workspace", "list_skills", "read", "apply_patch", "exec_command", "write_stdin", "show_changes"],
     },
   ];
 
@@ -512,6 +512,102 @@ test("open_workspace bounds nested instructions and skills in text, structured o
   assert.ok(JSON.stringify(result).length < 80000);
 });
 
+test("omitted skills remain discoverable without reopening a workspace", async (t) => {
+  for (const [toolMode, experimentalSkillUris] of [
+    ["claude", false],
+    ["codex", true],
+  ] as const) {
+    await t.test(toolMode, async (t) => {
+      const context = await fixture(t, {
+        toolMode, experimentalSkillUris,
+        localAgentProviders: [{ name: "codex", available: true }],
+      });
+      const names = Array.from({ length: 61 }, (_, i) => `dispatch-sample-${String(i).padStart(2, "0")}`);
+      for (const name of names) {
+        const dir = join(context.project, ".agents", "skills", name);
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, "SKILL.md"),
+          `---\nname: ${name}\ndescription: Host dispatch workflow\n---\nInstructions for ${name}.\n`);
+      }
+      const hidden = join(context.project, ".agents", "skills", "dispatch-hidden");
+      await mkdir(hidden, { recursive: true });
+      await writeFile(join(hidden, "SKILL.md"),
+        "---\nname: dispatch-hidden\ndescription: Host dispatch workflow\ndisable-model-invocation: true\n---\nHidden.\n");
+      const response = await callOpen(context.client, context.project, "discover-skills");
+      const opened = structuredContent(response);
+      assert.match(JSON.stringify(response.content), /list_skills/);
+      const visible = opened.skills as Array<{ name: string; path: string }>;
+      assert.equal(visible.length, 20);
+      const omitted = names.find(name => !visible.some(skill => skill.name === name));
+      assert.ok(omitted);
+      assert.match(String(opened.instruction), /list_skills/);
+      const managed = visible.find(skill => skill.name === "subagents");
+      assert.ok(managed);
+      assert.ok(String(opened.instruction).includes(managed.path));
+      assert.ok(JSON.stringify(response.content).includes(managed.path));
+
+      const repeated = structuredContent(await callOpen(context.client, context.project, "discover-skills"));
+      assert.equal(repeated.workspace_id, opened.workspace_id);
+      assert.equal(repeated.skills, undefined);
+      assert.match(String(repeated.instruction), /list_skills/);
+      assert.ok(String(repeated.instruction).includes(managed.path));
+
+      const list = async (args: Record<string, unknown>) => {
+        const response = await context.client.callTool({
+          name: "list_skills",
+          arguments: { workspace_id: opened.workspace_id, ...args },
+        });
+        assert.notEqual(response.isError, true, JSON.stringify(response.content));
+        return structuredContent(response);
+      };
+      const found = await list({ query: omitted.toUpperCase() });
+      const skill = (found.skills as Array<{ name: string; path: string }>).find(s => s.name === omitted);
+      assert.ok(skill);
+      assert.equal(skill.path.startsWith("skills://"), experimentalSkillUris);
+      const read = await context.client.callTool({
+        name: "read", arguments: { workspace_id: opened.workspace_id, path: skill.path },
+      });
+      assert.notEqual(read.isError, true);
+      assert.match(JSON.stringify(read.content), new RegExp(`Instructions for ${omitted}`));
+
+      const collected: string[] = [];
+      let offset = 0;
+      for (let page = 0; page < 4; page++) {
+        const result = await list({ query: "Host dispatch workflow", offset, limit: 20 });
+        assert.equal(result.total, names.length);
+        collected.push(...(result.skills as Array<{ name: string }>).map(s => s.name));
+        if (result.next_offset === undefined) break;
+        assert.equal(result.next_offset, offset + 20);
+        offset = result.next_offset as number;
+      }
+      assert.deepEqual(collected.sort(), names.sort());
+      const empty = await list({ query: "dispatch-hidden" });
+      assert.deepEqual(empty.skills, []);
+      assert.equal(empty.total, 0);
+      assert.equal(empty.next_offset, undefined);
+      const pastEnd = await list({ query: "Host dispatch workflow", offset: 100 });
+      assert.deepEqual(pastEnd.skills, []);
+      assert.equal(pastEnd.next_offset, undefined);
+
+      const unknown = await context.client.callTool({
+        name: "list_skills", arguments: { workspace_id: "unknown-workspace" },
+      });
+      assert.equal(unknown.isError, true);
+    });
+  }
+});
+
+test("disabled skills do not advertise discovery or delegation", async (t) => {
+  const context = await fixture(t, { skillsEnabled: false });
+  const opened = structuredContent(await callOpen(context.client, context.project));
+  assert.equal(opened.skills, undefined);
+  assert.doesNotMatch(String(opened.instruction), /list_skills|subagents/);
+  const result = structuredContent(await context.client.callTool({
+    name: "list_skills", arguments: { workspace_id: opened.workspace_id },
+  }));
+  assert.deepEqual(result, { skills: [], total: 0 });
+});
+
 test("open_workspace refreshes provider availability for each catalog", async (t) => {
   let available = false;
   const context = await fixture(t, {
@@ -659,6 +755,10 @@ test("HTTP endpoint serves modern MCP and stateless legacy clients", async (t) =
     t,
     "devspace-modern-http-test-",
   );
+  const skillDir = join(root, ".agents", "skills", "http-discovery-test");
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(join(skillDir, "SKILL.md"),
+    "---\nname: http-discovery-test\ndescription: HTTP discovery fixture\n---\nRead-only test skill.\n");
 
   const unauthenticated = await postModernMcp(
     localBaseUrl,
@@ -691,6 +791,7 @@ test("HTTP endpoint serves modern MCP and stateless legacy clients", async (t) =
     result?: { tools?: Array<{ name?: string }> };
   };
   assert.ok(listBody.result?.tools?.some((tool) => tool.name === "open_workspace"));
+  assert.ok(listBody.result?.tools?.some((tool) => tool.name === "list_skills"));
 
   const called = await postModernMcp(
     localBaseUrl,
@@ -725,6 +826,24 @@ test("HTTP endpoint serves modern MCP and stateless legacy clients", async (t) =
   };
   assert.equal(repeatedBody.result?.structuredContent?.workspace_id, workspaceId);
   assert.equal(repeatedBody.result?.structuredContent?.agents_files, undefined);
+
+  const discovered = await postModernMcp(
+    localBaseUrl, accessToken, "tools/call",
+    { name: "list_skills", arguments: { workspace_id: workspaceId, query: "http-discovery-test" } },
+  );
+  assert.equal(discovered.status, 200, await discovered.clone().text());
+  const discoveredBody = await discovered.json() as {
+    result?: { structuredContent?: { skills?: Array<{ name: string; path: string }>; total?: number } };
+  };
+  assert.equal(discoveredBody.result?.structuredContent?.total, 1);
+  const skill = discoveredBody.result?.structuredContent?.skills?.[0];
+  assert.equal(skill?.name, "http-discovery-test");
+  const read = await postModernMcp(
+    localBaseUrl, accessToken, "tools/call",
+    { name: "read", arguments: { workspace_id: workspaceId, path: skill?.path } },
+  );
+  assert.equal(read.status, 200, await read.clone().text());
+  assert.match(await read.text(), /Read-only test skill/);
 
   const legacy = await fetch(`${localBaseUrl}/mcp`, {
     method: "POST",
@@ -764,7 +883,9 @@ test("HTTP endpoint serves modern MCP and stateless legacy clients", async (t) =
   });
   assert.equal(legacyTools.status, 200, await legacyTools.clone().text());
   assert.equal(legacyTools.headers.get("mcp-session-id"), null);
-  assert.match(await legacyTools.text(), /"open_workspace"/);
+  const legacyList = await legacyTools.text();
+  assert.match(legacyList, /"open_workspace"/);
+  assert.match(legacyList, /"list_skills"/);
 });
 
 test("server shutdown waits for an active MCP tool call", async (t) => {
@@ -907,6 +1028,7 @@ async function fixture(
     toolMode?: ToolMode;
     uiEnabled?: boolean;
     experimentalSkillUris?: boolean;
+    skillsEnabled?: boolean;
   } = {},
 ): Promise<ServerFixture> {
   const root = await mkdtemp(join(tmpdir(), "devspace-server-test-"));
@@ -942,7 +1064,7 @@ async function fixture(
   const configEnv = writeTestDevspaceConfig(join(root, ".config"), {
     server: { port: 1 },
     workspaces: { allowedRoots: [root], worktreeRoot: join(root, ".worktrees") },
-    skills: { agentDir },
+    skills: { agentDir, enabled: options.skillsEnabled ?? true },
     subagents: {
       enabled: options.localAgentProviders !== undefined,
       instructions: "on-demand",
