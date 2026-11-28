@@ -22,6 +22,7 @@ import {
 import {
   AccessDeniedError,
   assertAllowedPath,
+  expandHomePath,
   isPathInsideRoot,
   resolveCanonicalAllowedPath,
   resolvePathInsideCanonicalRoot,
@@ -423,8 +424,10 @@ export class WorkspaceRegistry {
   }
 
   async resolveReadPath(workspace: Workspace, inputPath: string): Promise<WorkspaceReadPath> {
+    // Expand advertised home-relative paths before workspace containment checks.
+    const path = expandHomePath(inputPath);
     if (this.config.experimentalSkillUris) {
-      const skillRead = resolveSkillReadPath(workspace.skills, inputPath, true);
+      const skillRead = resolveSkillReadPath(workspace.skills, path, true);
       if (skillRead) {
         return {
           absolutePath: await resolveCanonicalAllowedPath(
@@ -437,16 +440,16 @@ export class WorkspaceRegistry {
       }
 
       return {
-        absolutePath: await this.resolvePath(workspace, inputPath),
+        absolutePath: await this.resolvePath(workspace, path),
       };
     }
 
     try {
       return {
-        absolutePath: await this.resolvePath(workspace, inputPath),
+        absolutePath: await this.resolvePath(workspace, path),
       };
     } catch (workspaceError) {
-      const skillRead = resolveSkillReadPath(workspace.skills, inputPath, false);
+      const skillRead = resolveSkillReadPath(workspace.skills, path, false);
       if (!skillRead) throw workspaceError;
 
       return {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { platform, tmpdir } from "node:os";
+import { homedir, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
@@ -599,6 +599,39 @@ test("omitted skills remain discoverable without reopening a workspace", async (
   }
 });
 
+test("read accepts advertised home-relative skill paths without widening access", async (t) => {
+  const context = await fixture(t, { homeScoped: true });
+  const skillDir = join(context.project, "..", "agent", "skills", "home-skill-regression");
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(join(skillDir, "SKILL.md"),
+    "---\nname: home-skill-regression\ndescription: Home path regression fixture\n---\nExpected skill content.\n");
+  await writeFile(join(skillDir, "reference.md"), "Expected reference content.\n");
+  await writeFile(join(skillDir, "..", "private.txt"), "Outside the discovered skill.\n");
+
+  const opened = structuredContent(await callOpen(context.client, context.project));
+  const found = structuredContent(await context.client.callTool({
+    name: "list_skills",
+    arguments: { workspace_id: opened.workspace_id, query: "home-skill-regression" },
+  }));
+  const skill = (found.skills as Array<{ name: string; path: string }>).find(s => s.name === "home-skill-regression");
+  assert.ok(skill);
+  assert.match(skill.path, /^~\//);
+  const read = (path: string) => context.client.callTool({
+    name: "read",
+    arguments: { workspace_id: opened.workspace_id, path },
+  });
+
+  const main = await read(skill.path);
+  assert.notEqual(main.isError, true, JSON.stringify(main.content));
+  assert.match(JSON.stringify(main.content), /Expected skill content/);
+  const resource = await read(skill.path.replace(/SKILL\.md$/, "reference.md"));
+  assert.notEqual(resource.isError, true);
+  assert.match(JSON.stringify(resource.content), /Expected reference content/);
+  const denied = await read(skill.path.replace(/SKILL\.md$/, "../private.txt"));
+  assert.equal(denied.isError, true);
+  assert.match(JSON.stringify(denied.content), /outside allowed roots/);
+});
+
 test("disabled skills do not advertise discovery or delegation", async (t) => {
   const context = await fixture(t, { skillsEnabled: false });
   const opened = structuredContent(await callOpen(context.client, context.project));
@@ -1031,9 +1064,10 @@ async function fixture(
     uiEnabled?: boolean;
     experimentalSkillUris?: boolean;
     skillsEnabled?: boolean;
+    homeScoped?: boolean;
   } = {},
 ): Promise<ServerFixture> {
-  const root = await mkdtemp(join(tmpdir(), "devspace-server-test-"));
+  const root = await mkdtemp(join(options.homeScoped ? homedir() : tmpdir(), "devspace-server-test-"));
   const project = join(root, "project");
   const agentDir = join(root, "agent");
   const stateDir = join(root, ".state");
