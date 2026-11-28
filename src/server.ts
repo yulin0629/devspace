@@ -145,8 +145,7 @@ function serverInstructions(
     ? `When ${toolNames.openWorkspace} returns available skills and a task matches one, use ${toolNames.read} with the returned ${skillReferenceLabel(config)} before proceeding. `
     : "";
   const agents = `Follow instructions returned by ${toolNames.openWorkspace}. Before working under a path listed in available_agents_files, use ${toolNames.read} to inspect that instruction file and follow it. `;
-  const common = `Call ${toolNames.openWorkspace} when starting work in a project folder or isolated worktree without a usable workspace_id, then reuse the returned workspace_id for subsequent operations in that workspace.`
-    + (config.skillsEnabled ? " Use list_skills to find relevant or omitted skills in that workspace, then read the returned path before following a skill." : "");
+  const common = `Call ${toolNames.openWorkspace} when starting work in a project folder or isolated worktree without a usable workspace_id, then reuse the returned workspace_id for subsequent operations in that workspace.`;
 
   return `${machineInstruction(config)}${common} ${toolSurface.instructions({ agents, skills })}${artifactInstruction}${showChangesInstruction}`;
 }
@@ -579,19 +578,13 @@ function registerMcpSurface(
       ].filter(Boolean).join(" ");
       const discoveryAdvice = [
         contextSummary,
+        config.skillsEnabled && (omittedSkills > 0 || !includeBootstrapContext)
+          ? "Skill catalog: list_skills with this workspace_id."
+          : undefined,
         omittedInstructions || (includeBootstrapContext && instructionDiscoveryLimited)
           ? "Read known nested instruction paths or open the relevant subdirectory for a focused instruction catalog."
           : undefined,
       ].filter(Boolean).join(" ");
-      const navigation = [
-        config.skillsEnabled
-          ? "Use list_skills with this workspace_id to discover relevant or omitted skills, then read the returned path before following them. For host-local agent delegation, search for the applicable host workflow before launching a provider. Provider availability does not establish authentication."
-          : undefined,
-        config.skillsEnabled && subagentsSkill && !subagentsSkill.disableModelInvocation
-          && !(preloadSubagents && includeBootstrapContext)
-          ? `For DevSpace delegation, read the subagents skill at "${config.experimentalSkillUris ? formatSkillUri(subagentsSkill) : formatPathForPrompt(subagentsSkill.filePath)}".`
-          : undefined,
-      ].filter(Boolean).join("\n");
       const cardInstruction = config.skillsEnabled
         ? `Use this workspace_id for subsequent work in this project. Keep reusing it while working in this project. Follow loaded agents_files instructions. Before working under a path listed in available_agents_files, read that instruction file. When a task matches an available skill in skills, read its ${skillReferenceLabel(config)} before proceeding.`
         : "Use this workspace_id for subsequent work in this project. Keep reusing it while working in this project. Follow loaded agents_files instructions. Before working under a path listed in available_agents_files, read that instruction file.";
@@ -604,13 +597,9 @@ function registerMcpSurface(
         : workspace.mode === "worktree"
           ? "Use this workspace_id for subsequent work in this isolated worktree. Keep reusing it while working in this worktree. Follow the project instructions, nested instruction files, skills, and agent profiles returned for it."
           : cardInstruction;
-      const instruction = [
-        workspaceInstruction,
-        navigation,
-        ...(preloadedSubagentInstructions && includeBootstrapContext
-          ? ["Subagent workflow instructions:", preloadedSubagentInstructions]
-          : []),
-      ].filter(Boolean).join("\n\n");
+      const instruction = preloadedSubagentInstructions && includeBootstrapContext
+        ? [workspaceInstruction, "Subagent workflow instructions:", preloadedSubagentInstructions].join("\n\n")
+        : workspaceInstruction;
       const resultContent: ToolContent[] = [
         {
           type: "text" as const,
@@ -622,7 +611,7 @@ function registerMcpSurface(
                 : `Opened workspace ${workspace.id}.`,
             `Root: ${workspace.root}`,
             `Mode: ${workspace.mode}`,
-            instruction,
+            discoveryAdvice,
             workspace.worktree?.dirtySource
               ? "Source checkout has uncommitted changes that are not part of this worktree."
               : undefined,
@@ -636,13 +625,13 @@ function registerMcpSurface(
             visibleSkills.length > 0
               ? `Available skills: ${visibleSkills.map((skill) => skill.name).join(", ")}`
               : undefined,
-            discoveryAdvice,
             visibleAgentProviders.length > 0
               ? `Available subagent providers: ${visibleAgentProviders.map(formatAvailableAgentProvider).join(", ")}`
               : undefined,
             visibleAgents.length > 0
               ? `Available subagent profiles: ${visibleAgents.map(formatVisibleAgent).join(", ")}`
               : undefined,
+            instruction,
           ].filter(Boolean).join("\n"),
         },
       ];
@@ -672,7 +661,7 @@ function registerMcpSurface(
             agentProviders: cardAgentProviders,
             agents: cardAgents,
             review,
-            instruction: [cardInstruction, navigation].filter(Boolean).join("\n\n"),
+            instruction: cardInstruction,
             summary: {
               mode: workspace.mode,
               agentsFiles: cardAgentsFiles.length,
@@ -702,7 +691,7 @@ function registerMcpSurface(
                 ...(visibleAgents.length > 0 ? { agents: visibleAgents } : {}),
               }
             : {}),
-          instruction: discoveryAdvice ? `${instruction}\n${discoveryAdvice}` : instruction,
+          instruction: discoveryAdvice ? `${discoveryAdvice}\n${instruction}` : instruction,
         },
       };
     },

@@ -9,11 +9,9 @@ Subagents are optional. Use the normal workspace tools for routine work; delegat
 
 Run the DevSpace CLI through the shell or process tool from the project the subagent should use. Agent commands print compact XML fragments by default. Read that output directly. Do not add `--json`.
 
-## Host-specific workflows and authentication
+## Execution environment
 
-Before launching a provider, use `list_skills` with the existing `workspace_id` to discover applicable host-specific workflows and read the matching skill. A host may document a different launch method for its local agents. Follow that method instead of guessing.
-
-Provider availability means the executable or package was found, not that model authentication works. Non-interactive shells, interactive login shells, and an already-running agent daemon may have different environments. On authentication failure, consult the host workflow and check only whether required credentials are available, never their values. Do not print the environment, inject credentials, change shell profiles or service configuration, or restart a shared daemon to fix authentication. If there is no documented recovery path, report the blocker.
+Provider availability establishes executable or package discovery, not model authentication. An already-running agent daemon has its own process environment; the CLI shell's environment does not establish which credentials the daemon can access. Host-specific launch requirements belong in host instructions. Report credential presence, never credential values.
 
 ## Choose a target
 

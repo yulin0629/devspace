@@ -543,14 +543,16 @@ test("omitted skills remain discoverable without reopening a workspace", async (
       assert.match(String(opened.instruction), /list_skills/);
       const managed = visible.find(skill => skill.name === "subagents");
       assert.ok(managed);
-      assert.ok(String(opened.instruction).includes(managed.path));
-      assert.ok(JSON.stringify(response.content).includes(managed.path));
+      assert.ok(managed.path);
+      assert.ok(!String(opened.instruction).includes(managed.path));
+      assert.doesNotMatch(String(opened.instruction), /delegation|authentication/i);
 
       const repeated = structuredContent(await callOpen(context.client, context.project, "discover-skills"));
       assert.equal(repeated.workspace_id, opened.workspace_id);
       assert.equal(repeated.skills, undefined);
       assert.match(String(repeated.instruction), /list_skills/);
-      assert.ok(String(repeated.instruction).includes(managed.path));
+      assert.ok(!String(repeated.instruction).includes(managed.path));
+      assert.doesNotMatch(String(repeated.instruction), /delegation|authentication/i);
 
       const list = async (args: Record<string, unknown>) => {
         const response = await context.client.callTool({

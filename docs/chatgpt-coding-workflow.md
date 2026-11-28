@@ -170,15 +170,6 @@ initial `open_workspace` result instead. The skill teaches the minimal
 `devspace agents continue`, `devspace agents show`, and `devspace agents wait`
 workflow. The agent provider/profile catalog comes from `open_workspace`;
 `devspace agents ls` lists existing subagent sessions for that workspace.
-The initial workspace instruction points to the managed skill when available,
-and a reused workspace retains the on-demand discovery entry point.
-
-Before host-local delegation, discover and read any applicable host-specific
-workflow using `list_skills`. Provider availability does not establish
-authentication. Shells and a running agent daemon may have different
-environments; follow the host's documented launch and recovery instructions.
-Check credential presence only, never credential values. Do not change host
-configuration or restart a shared service to resolve an authentication failure.
 
 ## Tool Names
 
