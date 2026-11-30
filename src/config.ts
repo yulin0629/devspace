@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import type { ToolMode } from "./config-schema.js";
+import type { DevspaceConfig, ToolMode } from "./config-schema.js";
 import { expandHomePath } from "./roots.js";
 import type { LoggingConfig } from "./logger.js";
 import type { OAuthConfig } from "./oauth-provider.js";
@@ -19,6 +19,7 @@ export interface ServerConfig {
   port: number;
   oauth: OAuthConfig;
   staticBearerToken?: string;
+  codexRemote?: DevspaceConfig["codexRemote"];
   allowedRoots: string[];
   allowedHosts: string[];
   publicBaseUrl: string;
@@ -75,6 +76,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       env.DEVSPACE_STATIC_BEARER_TOKEN ?? files.auth.staticBearerToken,
       "Static bearer token",
     ),
+    codexRemote: stored.codexRemote,
     allowedRoots: normalizePaths(stored.workspaces.allowedRoots, [process.cwd()]),
     allowedHosts: normalizeAllowedHosts(derivedAllowedHosts),
     publicBaseUrl,
