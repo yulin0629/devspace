@@ -161,6 +161,33 @@ This fork can also accept one fixed bearer token on `/mcp` for clients that cann
 
 `DEVSPACE_STATIC_BEARER_TOKEN` overrides the stored value for deployments that inject secrets at process start. The static token grants the same MCP scope as an approved DevSpace OAuth token; use a long random secret and treat it as equivalent to remote DevSpace access. OAuth remains enabled and unchanged for every other bearer token.
 
+### Codex Remote
+
+On a Unix host with an existing, connected Codex Remote daemon, the optional
+`codexRemote` object enables four tools for an approved MCP Gateway grant.
+Pin `home` to the active Codex home, `userId` and `accountId` to the native
+account/read user ID and workspace routing ChatGPT account ID, and
+`environmentId` to the connected remoteControl/status/read environment ID.
+Set `gatewayGrants` to existing authorized Gateway grant IDs and `roots` to
+the approved project directories. Use absolute paths. The default `sandbox`
+is `read-only`; the owner can explicitly select native `workspace-write`.
+The native client handles approval requests. Keep the backend bearer private:
+its holder is trusted to speak for the gateway.
+
+Open a workspace on that machine. Use `codex_remote_start` for an explicitly
+authorized Linear task, then poll `codex_remote_status` with its workspace and
+request UUID. A follow-up or interrupt requires its own UUID plus the owned
+thread and turn IDs. Steer targets a running turn; new_turn queues a separate
+turn after completion. Preserve the request UUID after a timeout. A missing
+acknowledgment can leave an unconfirmed receipt, including one without a thread
+ID. A retry with the same inputs never repeats the dispatch. Allow a newly
+created thread time to appear in the native current-account index.
+
+Receipts live in the existing DevSpace SQLite store. Native Codex retains the
+conversation. Status returns up to 8,000 characters of the final answer and
+bounds history scans. Remove the optional configuration to disable these tools
+on the next server start.
+
 ## Tool modes and UI
 
 `tools.mode` accepts two values:
