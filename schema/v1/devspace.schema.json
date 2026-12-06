@@ -84,6 +84,7 @@
               "maximum": 87600
             },
             "disposableIdleHours": {
+              "description": "Clean worktrees at base or on a pushed commit are pruned after this many idle hours. Must not exceed idleHours.",
               "type": "number",
               "exclusiveMinimum": 0,
               "maximum": 87600

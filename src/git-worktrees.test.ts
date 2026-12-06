@@ -389,22 +389,50 @@ test("disposable retention keeps idle worktrees with changes or unpushed commits
   assert.ok(full.removed[0]?.recoveryRef);
 });
 
-test("disposable retention keeps a worktree with a paused git operation", async (t) => {
-  const fixture = await worktreeFixture(t, "ws_bisecting");
-  const gitDir = await git(fixture.worktreePath, ["rev-parse", "--path-format=absolute", "--git-dir"]);
-  await writeFile(join(gitDir, "BISECT_LOG"), "git bisect start\n");
+for (const marker of ["BISECT_LOG", "sequencer"]) {
+  test(`disposable retention keeps a worktree with ${marker} state`, async (t) => {
+    const fixture = await worktreeFixture(t, "ws_paused");
+    const gitDir = await git(fixture.worktreePath, ["rev-parse", "--absolute-git-dir"]);
+    if (marker === "sequencer") await mkdir(join(gitDir, marker));
+    else await writeFile(join(gitDir, marker), "git bisect start\n");
 
-  const result = unwrap(await cleanupManagedWorktrees({
+    const result = await disposablePrune(fixture);
+
+    assert.equal(result.removed.length, 0);
+    assert.deepEqual(result.retained, ["ws_paused"]);
+  });
+}
+
+test("disposable retention keeps an edited assume-unchanged file", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_hidden");
+  await git(fixture.worktreePath, ["update-index", "--assume-unchanged", "README.md"]);
+  await writeFile(join(fixture.worktreePath, "README.md"), "hidden edit\n");
+
+  const result = await disposablePrune(fixture);
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_hidden"]);
+});
+
+test("disposable retention keeps a base no other ref reaches", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_orphan_base");
+  await git(fixture.sourceRoot, ["commit", "--amend", "-m", "Rewritten"]);
+
+  const result = await disposablePrune(fixture);
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_orphan_base"]);
+});
+
+async function disposablePrune(fixture: WorktreeFixture) {
+  return unwrap(await cleanupManagedWorktrees({
     store: fixture.store,
     worktreeRoot: fixture.worktreeRoot,
     allowedRoots: [fixture.root],
     staleBefore: pastCutoff(),
     disposableStaleBefore: futureCutoff(),
   }));
-
-  assert.equal(result.removed.length, 0);
-  assert.deepEqual(result.retained, ["ws_bisecting"]);
-});
+}
 
 test("a worktree used after the stale query is kept", async (t) => {
   const fixture = await worktreeFixture(t, "ws_touched");

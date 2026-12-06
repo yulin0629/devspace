@@ -474,7 +474,7 @@ async function runWorktreesCommand(args: string[]): Promise<void> {
     console.log(`Skipped ${result.skipped.length} worktree${result.skipped.length === 1 ? "" : "s"} with untracked files.`);
   }
   if (result.retained.length > 0) {
-    console.log(`Kept ${result.retained.length} worktree${result.retained.length === 1 ? "" : "s"} with changes or unpushed commits until full retention.`);
+    console.log(`Kept ${result.retained.length} worktree${result.retained.length === 1 ? "" : "s"} that are not yet safe to remove early (changes, unpushed commits, a paused git operation, or recent use).`);
   }
   for (const failure of result.failed) {
     console.warn(`Failed to prune ${failure.workspaceId}: ${failure.error.message}`);

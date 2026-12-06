@@ -297,22 +297,30 @@ type CleanupOutcome =
   | { kind: "retained" }
   | { kind: "skipped" };
 
-// A paused bisect, rebase, merge, cherry-pick or revert keeps per-worktree state that a clean status does not show.
+// A paused bisect, rebase, merge, cherry-pick, revert or multi-commit sequence keeps per-worktree state
+// that a clean status does not show.
 const IN_PROGRESS_MARKERS = [
-  "BISECT_LOG", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
+  "BISECT_LOG", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer",
 ];
 
 async function gitOperationInProgress(worktreePath: string): Promise<boolean> {
+  const gitDir = (await git(["rev-parse", "--absolute-git-dir"], worktreePath)).trim();
   for (const marker of IN_PROGRESS_MARKERS) {
-    const path = (await git(["rev-parse", "--path-format=absolute", "--git-path", marker], worktreePath)).trim();
-    if (await pathExists(path)) return true;
+    if (await pathExists(join(gitDir, marker))) return true;
   }
   return false;
 }
 
-async function onRemoteTrackingRef(sha: string, repo: string): Promise<boolean> {
+// assume-unchanged (lowercase tag) and skip-worktree (S) entries can hide edits from git status.
+async function hasHiddenIndexEntries(worktreePath: string): Promise<boolean> {
+  const entries = await git(["ls-files", "-v"], worktreePath);
+  return entries.split("\n").some((line) => /^([a-z]|S) /.test(line));
+}
+
+// True when sha stays reachable after the worktree is removed; prefix narrows the refs searched.
+async function reachableFromRefs(sha: string, repo: string, prefix: string): Promise<boolean> {
   const refs = await git(
-    ["for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)", "refs/remotes"],
+    ["for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)", prefix],
     repo,
   );
   return refs.trim().length > 0;
@@ -351,8 +359,10 @@ async function cleanupManagedWorktree(input: {
     const headSha = (await git(["rev-parse", "HEAD"], worktreePath)).trim();
     if (input.onlyIfDisposable && (
       hasTrackedChanges
-      || (headSha !== session.baseSha && !(await onRemoteTrackingRef(headSha, sourceRoot)))
+      // A HEAD at base needs any ref to keep it restorable; other commits must already be pushed.
+      || !(await reachableFromRefs(headSha, sourceRoot, headSha === session.baseSha ? "refs" : "refs/remotes"))
       || await gitOperationInProgress(worktreePath)
+      || await hasHiddenIndexEntries(worktreePath)
     )) {
       return { kind: "retained" } as const;
     }
