@@ -255,6 +255,9 @@ function requestLogFields(req: Request, config: ServerConfig): Record<string, un
     origin: req.header("origin"),
     referer: req.header("referer"),
     contentLength: req.header("content-length"),
+    // Set by an MCP gateway in front of DevSpace to name the connector grant; unauthenticated, for log correlation only.
+    gatewayGrant: req.header("x-mcp-gateway-grant"),
+    gatewayRequestId: req.header("x-mcp-gateway-request"),
   };
 }
 

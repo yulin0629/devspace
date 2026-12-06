@@ -70,6 +70,8 @@ export interface ManagedWorktreeCleanupResult {
     recoverySha?: string;
   }>;
   missing: string[];
+  /** Idle past the disposable cutoff only, but holding changes or unpushed commits: kept until the full retention. */
+  retained: string[];
   skipped: Array<{
     workspaceId: string;
     reason: "untracked_files";
@@ -142,19 +144,33 @@ export async function cleanupManagedWorktrees(input: {
   worktreeRoot: string;
   allowedRoots: string[];
   staleBefore: Date;
+  /**
+   * A later cutoff for worktrees whose removal loses nothing: no changes and HEAD at its base or on a
+   * remote-tracking ref. Worktrees idle past only this cutoff are otherwise kept until staleBefore.
+   */
+  disposableStaleBefore?: Date;
 }): Promise<BetterResult<ManagedWorktreeCleanupResult, WorkspaceStoreError>> {
   const result: ManagedWorktreeCleanupResult = {
     removed: [],
     missing: [],
+    retained: [],
     skipped: [],
     failed: [],
   };
 
-  const staleSessions = input.store.listStaleManagedWorktrees(input.staleBefore);
+  const cutoff = input.disposableStaleBefore && input.disposableStaleBefore > input.staleBefore
+    ? input.disposableStaleBefore
+    : input.staleBefore;
+  const staleSessions = input.store.listStaleManagedWorktrees(cutoff);
   if (staleSessions.isErr()) return staleSessions;
 
+  const fullCutoff = input.staleBefore.toISOString();
   for (const session of staleSessions.value) {
-    const cleaned = await cleanupManagedWorktree({ ...input, session });
+    const cleaned = await cleanupManagedWorktree({
+      ...input,
+      session,
+      onlyIfDisposable: session.lastUsedAt >= fullCutoff,
+    });
     if (cleaned.isErr()) {
       result.failed.push({
         workspaceId: session.id,
@@ -169,6 +185,9 @@ export async function cleanupManagedWorktrees(input: {
         break;
       case "missing":
         result.missing.push(session.id);
+        break;
+      case "retained":
+        result.retained.push(session.id);
         break;
       case "skipped":
         result.skipped.push({ workspaceId: session.id, reason: "untracked_files" });
@@ -275,13 +294,73 @@ type CleanupOutcome =
       entry: ManagedWorktreeCleanupResult["removed"][number];
     }
   | { kind: "missing" }
+  | { kind: "retained" }
   | { kind: "skipped" };
+
+// A paused bisect, rebase, merge, cherry-pick, revert or multi-commit sequence keeps per-worktree state
+// that a clean status does not show.
+const IN_PROGRESS_MARKERS = [
+  "BISECT_LOG", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer",
+  "NOTES_MERGE_PARTIAL", "NOTES_MERGE_WORKTREE",
+];
+
+async function gitOperationInProgress(worktreePath: string): Promise<boolean> {
+  const gitDir = (await git(["rev-parse", "--absolute-git-dir"], worktreePath)).trim();
+  for (const marker of IN_PROGRESS_MARKERS) {
+    if (await pathExists(join(gitDir, marker))) return true;
+  }
+  return false;
+}
+
+// assume-unchanged (lowercase tag) and skip-worktree (S) entries can hide edits from git status.
+// A listing too large for the git output buffer counts as hidden, so the worktree waits for full retention.
+async function hasHiddenIndexEntries(worktreePath: string): Promise<boolean> {
+  try {
+    const entries = await git(["ls-files", "-v"], worktreePath);
+    return entries.split("\n").some((line) => /^([a-z]|S) /.test(line));
+  } catch {
+    return true;
+  }
+}
+
+// A commit made here and then left behind survives only in this worktree's HEAD reflog, which removal deletes.
+// This worktree's private refs (refs/worktree/*) go with it, so they do not count as keeping a commit.
+// A reflog too long for the output buffer or command line counts as orphaned.
+async function reflogHasOrphans(worktreePath: string): Promise<boolean> {
+  try {
+    const shas = (await git(["reflog", "show", "--format=%H", "HEAD"], worktreePath)).split("\n").filter(Boolean);
+    if (shas.length === 0) return false;
+    const orphans = await git(
+      ["rev-list", "--count", ...new Set(shas), "--not", "--exclude=refs/worktree/*", "--all"],
+      worktreePath,
+    );
+    return Number(orphans.trim()) > 0;
+  } catch {
+    return true;
+  }
+}
+
+// Managed worktrees start detached and restore detached; a branch checkout means someone is using it.
+async function onLocalBranch(worktreePath: string): Promise<boolean> {
+  // Prints nothing on a detached HEAD; a Git failure propagates instead of reading as detached.
+  return (await git(["branch", "--show-current"], worktreePath)).trim().length > 0;
+}
+
+// True when sha stays reachable after the worktree is removed; prefix narrows the refs searched.
+async function reachableFromRefs(sha: string, repo: string, prefix: string): Promise<boolean> {
+  const refs = await git(
+    ["for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)", prefix],
+    repo,
+  );
+  return refs.trim().length > 0;
+}
 
 async function cleanupManagedWorktree(input: {
   session: WorkspaceSession;
   store: WorkspaceStore;
   worktreeRoot: string;
   allowedRoots: string[];
+  onlyIfDisposable?: boolean;
 }): Promise<BetterResult<CleanupOutcome, ManagedWorktreeFeatureError>> {
   const { session } = input;
 
@@ -297,7 +376,8 @@ async function cleanupManagedWorktree(input: {
     const sourceRoot = await assertCleanupSourceRootAllowed(session.sourceRoot, input.allowedRoots);
     await assertManagedWorktreePath(worktreePath, input.worktreeRoot);
     const status = await git(
-      ["status", "--porcelain=v1", "--untracked-files=normal", "--ignored=no"],
+      // --ignore-submodules=none: a submodule configured ignore=dirty would otherwise hide edits made inside it.
+      ["status", "--porcelain=v1", "--untracked-files=normal", "--ignored=no", "--ignore-submodules=none"],
       worktreePath,
     );
     if (status.split("\n").some((line) => line.startsWith("?? "))) {
@@ -306,6 +386,17 @@ async function cleanupManagedWorktree(input: {
 
     const hasTrackedChanges = status.trim().length > 0;
     const headSha = (await git(["rev-parse", "HEAD"], worktreePath)).trim();
+    if (input.onlyIfDisposable && (
+      hasTrackedChanges
+      // A HEAD at base needs any ref to keep it restorable; other commits must already be pushed.
+      || !(await reachableFromRefs(headSha, sourceRoot, headSha === session.baseSha ? "refs" : "refs/remotes"))
+      || await gitOperationInProgress(worktreePath)
+      || await hasHiddenIndexEntries(worktreePath)
+      || await onLocalBranch(worktreePath)
+      || await reflogHasOrphans(worktreePath)
+    )) {
+      return { kind: "retained" } as const;
+    }
     let recoverySha: string | undefined;
     let recoveryKind: WorkspaceRecoveryKind | undefined;
     if (hasTrackedChanges) {
@@ -322,6 +413,12 @@ async function cleanupManagedWorktree(input: {
       recoveryKind = "head";
     }
 
+    // The batch query ran before this worktree was inspected; a tool call since then makes it no longer idle.
+    const current = input.store.getSession(session.id);
+    if (!current || current.status !== "active" || current.lastUsedAt !== session.lastUsedAt) {
+      return { kind: "retained" } as const;
+    }
+
     const recoveryRef = recoverySha ? managedWorktreeRecoveryRef(session.id) : undefined;
     if (recoveryRef && recoverySha) {
       await git(["update-ref", recoveryRef, recoverySha], sourceRoot);
@@ -329,7 +426,16 @@ async function cleanupManagedWorktree(input: {
 
     // Revalidate immediately before the only destructive filesystem operation.
     await assertManagedWorktreePath(worktreePath, input.worktreeRoot);
-    await git(["worktree", "remove", "--force", worktreePath], sourceRoot);
+    if (input.onlyIfDisposable) {
+      // Without --force Git refuses a tree that turned dirty after the checks above, or one holding submodules.
+      try {
+        await git(["worktree", "remove", worktreePath], sourceRoot);
+      } catch {
+        return { kind: "retained" } as const;
+      }
+    } else {
+      await git(["worktree", "remove", "--force", worktreePath], sourceRoot);
+    }
     return {
       kind: "removed",
       entry: { workspaceId: session.id, recoveryRef, recoverySha },
@@ -342,7 +448,9 @@ async function cleanupManagedWorktree(input: {
     const deleted = input.store.deleteSession(session.id);
     return deleted.isErr() ? deleted : Result.ok(prepared.value);
   }
-  if (prepared.value.kind === "skipped") return Result.ok(prepared.value);
+  if (prepared.value.kind === "skipped" || prepared.value.kind === "retained") {
+    return Result.ok(prepared.value);
+  }
 
   const markedPruned = input.store.markSessionPruned(session.id, prepared.value.recoveryKind);
   if (markedPruned.isOk()) {
@@ -516,6 +624,18 @@ function sanitizePathSegment(value: string): string {
     .replace(/[^a-zA-Z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (typeof error === "object" && error && "code" in error && error.code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
 }
 
 async function isDirectory(path: string): Promise<boolean> {

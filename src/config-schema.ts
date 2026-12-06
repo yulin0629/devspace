@@ -13,9 +13,20 @@ const serverConfigSchema = z.object({
   trustProxy: z.boolean().default(false),
 }).strict().prefault({});
 
+// Capped at ten years so every accepted value yields a valid Date cutoff.
+const retentionHoursSchema = z.number().positive().max(87_600);
+
 const workspacesConfigSchema = z.object({
   allowedRoots: z.array(z.string().trim().min(1)).default([]),
   worktreeRoot: z.string().trim().min(1).default("~/.devspace/worktrees"),
+  worktreeRetention: z.object({
+    idleHours: retentionHoursSchema.default(72),
+    disposableIdleHours: retentionHoursSchema.optional()
+      .describe("Clean worktrees at base or on a pushed commit are pruned after this many idle hours. Must not exceed idleHours."),
+  }).strict().refine(
+    (value) => value.disposableIdleHours === undefined || value.disposableIdleHours <= value.idleHours,
+    { message: "disposableIdleHours must not exceed idleHours", path: ["disposableIdleHours"] },
+  ).prefault({}),
 }).strict().prefault({});
 
 const storageConfigSchema = z.object({

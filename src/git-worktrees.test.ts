@@ -335,11 +335,181 @@ interface WorktreeFixture {
   store: SqliteWorkspaceStore;
 }
 
+test("disposable retention removes idle worktrees whose removal loses nothing", async (t) => {
+  const atBase = await worktreeFixture(t, "ws_disposable_base");
+  const pushed = await worktreeFixture(t, "ws_disposable_pushed");
+  await writeFile(join(pushed.worktreePath, "pushed.txt"), "pushed\n");
+  await git(pushed.worktreePath, ["add", "pushed.txt"]);
+  await git(pushed.worktreePath, ["commit", "-m", "Pushed change"]);
+  const pushedHead = await git(pushed.worktreePath, ["rev-parse", "HEAD"]);
+  await git(pushed.sourceRoot, ["update-ref", "refs/remotes/origin/main", pushedHead]);
+
+  for (const fixture of [atBase, pushed]) {
+    const result = unwrap(await cleanupManagedWorktrees({
+      store: fixture.store,
+      worktreeRoot: fixture.worktreeRoot,
+      allowedRoots: [fixture.root],
+      staleBefore: pastCutoff(),
+      disposableStaleBefore: futureCutoff(),
+    }));
+    assert.equal(result.removed.length, 1);
+    assert.equal(await pathExists(fixture.worktreePath), false);
+  }
+});
+
+test("disposable retention keeps idle worktrees with changes or unpushed commits", async (t) => {
+  const dirty = await worktreeFixture(t, "ws_retained_dirty");
+  await writeFile(join(dirty.worktreePath, "README.md"), "edited\n");
+  const unpushed = await worktreeFixture(t, "ws_retained_unpushed");
+  await writeFile(join(unpushed.worktreePath, "local.txt"), "local\n");
+  await git(unpushed.worktreePath, ["add", "local.txt"]);
+  await git(unpushed.worktreePath, ["commit", "-m", "Unpushed change"]);
+
+  for (const fixture of [dirty, unpushed]) {
+    const result = unwrap(await cleanupManagedWorktrees({
+      store: fixture.store,
+      worktreeRoot: fixture.worktreeRoot,
+      allowedRoots: [fixture.root],
+      staleBefore: pastCutoff(),
+      disposableStaleBefore: futureCutoff(),
+    }));
+    assert.equal(result.removed.length, 0);
+    assert.equal(result.retained.length, 1);
+    assert.equal(await pathExists(fixture.worktreePath), true);
+  }
+
+  const full = unwrap(await cleanupManagedWorktrees({
+    store: unpushed.store,
+    worktreeRoot: unpushed.worktreeRoot,
+    allowedRoots: [unpushed.root],
+    staleBefore: futureCutoff(),
+    disposableStaleBefore: futureCutoff(),
+  }));
+  assert.equal(full.removed.length, 1);
+  assert.ok(full.removed[0]?.recoveryRef);
+});
+
+for (const marker of ["BISECT_LOG", "sequencer"]) {
+  test(`disposable retention keeps a worktree with ${marker} state`, async (t) => {
+    const fixture = await worktreeFixture(t, "ws_paused");
+    const gitDir = await git(fixture.worktreePath, ["rev-parse", "--absolute-git-dir"]);
+    if (marker === "sequencer") await mkdir(join(gitDir, marker));
+    else await writeFile(join(gitDir, marker), "git bisect start\n");
+
+    const result = await disposablePrune(fixture);
+
+    assert.equal(result.removed.length, 0);
+    assert.deepEqual(result.retained, ["ws_paused"]);
+  });
+}
+
+test("disposable retention keeps an edited assume-unchanged file", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_hidden");
+  await git(fixture.worktreePath, ["update-index", "--assume-unchanged", "README.md"]);
+  await writeFile(join(fixture.worktreePath, "README.md"), "hidden edit\n");
+
+  const result = await disposablePrune(fixture);
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_hidden"]);
+});
+
+test("disposable retention keeps a base no other ref reaches", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_orphan_base");
+  await git(fixture.sourceRoot, ["commit", "--amend", "-m", "Rewritten"]);
+
+  const result = await disposablePrune(fixture);
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_orphan_base"]);
+});
+
+test("disposable retention keeps a worktree switched onto a branch", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_branch");
+  await git(fixture.worktreePath, ["switch", "-c", "feature"]);
+
+  const result = await disposablePrune(fixture);
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_branch"]);
+});
+
+test("disposable retention keeps a commit left only in the worktree reflog", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_reflog");
+  await writeFile(join(fixture.worktreePath, "README.md"), "left behind\n");
+  await git(fixture.worktreePath, ["commit", "-am", "Left behind"]);
+  await git(fixture.worktreePath, ["checkout", "--detach", "HEAD~1"]);
+
+  const result = await disposablePrune(fixture);
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_reflog"]);
+});
+
+test("disposable retention keeps a worktree holding an initialized submodule", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_submodule", {
+    beforeWorktree: async (sourceRoot, root) => {
+      const sub = join(root, "sub");
+      await mkdir(sub);
+      await writeFile(join(sub, "file.txt"), "sub\n");
+      await git(sub, ["init"]);
+      await git(sub, ["add", "."]);
+      await git(sub, ["-c", "user.email=s@example.com", "-c", "user.name=S", "commit", "-m", "sub"]);
+      await git(sourceRoot, ["-c", "protocol.file.allow=always", "submodule", "add", sub, "sub"]);
+      await git(sourceRoot, ["commit", "-m", "Add submodule"]);
+    },
+  });
+  await git(fixture.worktreePath, ["-c", "protocol.file.allow=always", "submodule", "update", "--init"]);
+  await git(join(fixture.worktreePath, "sub"), ["update-index", "--assume-unchanged", "file.txt"]);
+  await writeFile(join(fixture.worktreePath, "sub", "file.txt"), "hidden submodule edit\n");
+
+  const result = await disposablePrune(fixture);
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_submodule"]);
+  assert.equal(await pathExists(join(fixture.worktreePath, "sub", "file.txt")), true);
+});
+
+async function disposablePrune(fixture: WorktreeFixture) {
+  return unwrap(await cleanupManagedWorktrees({
+    store: fixture.store,
+    worktreeRoot: fixture.worktreeRoot,
+    allowedRoots: [fixture.root],
+    staleBefore: pastCutoff(),
+    disposableStaleBefore: futureCutoff(),
+  }));
+}
+
+test("a worktree used after the stale query is kept", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_touched");
+  const list = fixture.store.listStaleManagedWorktrees.bind(fixture.store);
+  t.mock.method(fixture.store, "listStaleManagedWorktrees", (before: Date) => {
+    const stale = list(before);
+    // Ensure the touch lands on a later millisecond than the stored lastUsedAt.
+    const until = Date.now() + 2;
+    while (Date.now() < until) { /* spin */ }
+    fixture.store.touchSession("ws_touched");
+    return stale;
+  });
+
+  const result = unwrap(await cleanupManagedWorktrees({
+    store: fixture.store,
+    worktreeRoot: fixture.worktreeRoot,
+    allowedRoots: [fixture.root],
+    staleBefore: futureCutoff(),
+  }));
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_touched"]);
+  assert.equal(await pathExists(fixture.worktreePath), true);
+});
+
 async function worktreeFixture(
   t: TestContext,
   workspaceId: string,
   options: {
     gitignore?: string;
+    beforeWorktree?: (sourceRoot: string, root: string) => Promise<void>;
     createStore?: (stateDir: string) => SqliteWorkspaceStore;
   } = {},
 ): Promise<WorktreeFixture> {
@@ -357,6 +527,7 @@ async function worktreeFixture(
   await git(sourceRoot, ["config", "user.name", "DevSpace Test"]);
   await git(sourceRoot, ["add", "."]);
   await git(sourceRoot, ["commit", "-m", "Initial commit"]);
+  await options.beforeWorktree?.(sourceRoot, root);
   await git(sourceRoot, ["worktree", "add", "--detach", worktreePath, "HEAD"]);
 
   const store = options.createStore?.(stateDir) ?? new SqliteWorkspaceStore(stateDir);
@@ -377,6 +548,10 @@ async function worktreeFixture(
   });
 
   return { root, sourceRoot, worktreeRoot, worktreePath, store };
+}
+
+function pastCutoff(): Date {
+  return new Date(Date.now() - 60 * 60_000);
 }
 
 function futureCutoff(): Date {

@@ -82,6 +82,31 @@ Omitted sections and keys use the defaults shown above. An empty
 `workspaces.allowedRoots` uses the current working directory. Unknown keys are
 rejected so spelling mistakes cannot silently alter behavior.
 
+### Managed worktree retention
+
+```jsonc
+"workspaces": {
+  "worktreeRetention": {
+    "idleHours": 72,
+    "disposableIdleHours": 1,
+  },
+},
+```
+
+`devspace serve` at startup and `devspace worktrees prune` remove managed
+worktrees idle for `idleHours` (default 72). Tracked changes are kept in a
+stash recovery ref and new commits in a HEAD recovery ref; worktrees with
+untracked files are skipped. Ignored files (build output, caches) are deleted
+with the worktree at either cutoff. `disposableIdleHours` (off by default)
+removes a worktree sooner when it has no tracked changes, no assume-unchanged
+or skip-worktree entries, no unreachable commits in its HEAD reflog, and no paused bisect, merge, rebase, cherry-pick or
+revert, and its HEAD is detached and either on a remote-tracking ref or at its base while
+another ref still reaches the base. The early removal does not force, so Git
+keeps a worktree that turned dirty meanwhile or holds submodules. Other worktrees idle past only that cutoff
+are kept until `idleHours`. Both values are hours, at most 87600. The server does not prune on a timer; schedule
+`devspace worktrees prune` (for example a systemd timer) on hosts that open many
+worktrees.
+
 ### Tool completion events
 
 `events.enabled` defaults to `false`; disabled observation creates no event
