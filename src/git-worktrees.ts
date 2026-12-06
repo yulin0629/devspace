@@ -326,7 +326,8 @@ async function cleanupManagedWorktree(input: {
     const sourceRoot = await assertCleanupSourceRootAllowed(session.sourceRoot, input.allowedRoots);
     await assertManagedWorktreePath(worktreePath, input.worktreeRoot);
     const status = await git(
-      ["status", "--porcelain=v1", "--untracked-files=normal", "--ignored=no"],
+      // --ignore-submodules=none: a submodule configured ignore=dirty would otherwise hide edits made inside it.
+      ["status", "--porcelain=v1", "--untracked-files=normal", "--ignored=no", "--ignore-submodules=none"],
       worktreePath,
     );
     if (status.split("\n").some((line) => line.startsWith("?? "))) {
@@ -355,6 +356,12 @@ async function cleanupManagedWorktree(input: {
     } else if (!session.baseSha || headSha !== session.baseSha) {
       recoverySha = headSha;
       recoveryKind = "head";
+    }
+
+    // The batch query ran before this worktree was inspected; a tool call since then makes it no longer idle.
+    const current = input.store.getSession(session.id);
+    if (!current || current.status !== "active" || current.lastUsedAt !== session.lastUsedAt) {
+      return { kind: "retained" } as const;
     }
 
     const recoveryRef = recoverySha ? managedWorktreeRecoveryRef(session.id) : undefined;

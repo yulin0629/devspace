@@ -389,6 +389,30 @@ test("disposable retention keeps idle worktrees with changes or unpushed commits
   assert.ok(full.removed[0]?.recoveryRef);
 });
 
+test("a worktree used after the stale query is kept", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_touched");
+  const list = fixture.store.listStaleManagedWorktrees.bind(fixture.store);
+  t.mock.method(fixture.store, "listStaleManagedWorktrees", (before: Date) => {
+    const stale = list(before);
+    // Ensure the touch lands on a later millisecond than the stored lastUsedAt.
+    const until = Date.now() + 2;
+    while (Date.now() < until) { /* spin */ }
+    fixture.store.touchSession("ws_touched");
+    return stale;
+  });
+
+  const result = unwrap(await cleanupManagedWorktrees({
+    store: fixture.store,
+    worktreeRoot: fixture.worktreeRoot,
+    allowedRoots: [fixture.root],
+    staleBefore: futureCutoff(),
+  }));
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_touched"]);
+  assert.equal(await pathExists(fixture.worktreePath), true);
+});
+
 async function worktreeFixture(
   t: TestContext,
   workspaceId: string,
