@@ -99,7 +99,7 @@ stash recovery ref and new commits in a HEAD recovery ref; worktrees with
 untracked files are skipped. Ignored files (build output, caches) are deleted
 with the worktree at either cutoff. `disposableIdleHours` (off by default)
 removes a worktree sooner when it has no tracked changes, no assume-unchanged
-or skip-worktree entries, and no paused bisect, merge, rebase, cherry-pick or
+or skip-worktree entries, no unreachable commits in its HEAD reflog, and no paused bisect, merge, rebase, cherry-pick or
 revert, and its HEAD is detached and either on a remote-tracking ref or at its base while
 another ref still reaches the base. Other worktrees idle past only that cutoff
 are kept until `idleHours`. Both values are hours, at most 87600. The server does not prune on a timer; schedule

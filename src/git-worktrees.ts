@@ -322,6 +322,14 @@ async function hasHiddenIndexEntries(worktreePath: string): Promise<boolean> {
   }
 }
 
+// A commit made here and then left behind survives only in this worktree's HEAD reflog, which removal deletes.
+async function reflogHasOrphans(worktreePath: string): Promise<boolean> {
+  const shas = (await git(["reflog", "show", "--format=%H", "HEAD"], worktreePath)).split("\n").filter(Boolean);
+  if (shas.length === 0) return false;
+  const orphans = await git(["rev-list", "--count", ...new Set(shas), "--not", "--all"], worktreePath);
+  return Number(orphans.trim()) > 0;
+}
+
 // Managed worktrees start detached and restore detached; a branch checkout means someone is using it.
 async function onLocalBranch(worktreePath: string): Promise<boolean> {
   try {
@@ -379,6 +387,7 @@ async function cleanupManagedWorktree(input: {
       || await gitOperationInProgress(worktreePath)
       || await hasHiddenIndexEntries(worktreePath)
       || await onLocalBranch(worktreePath)
+      || await reflogHasOrphans(worktreePath)
     )) {
       return { kind: "retained" } as const;
     }

@@ -434,6 +434,18 @@ test("disposable retention keeps a worktree switched onto a branch", async (t) =
   assert.deepEqual(result.retained, ["ws_branch"]);
 });
 
+test("disposable retention keeps a commit left only in the worktree reflog", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_reflog");
+  await writeFile(join(fixture.worktreePath, "README.md"), "left behind\n");
+  await git(fixture.worktreePath, ["commit", "-am", "Left behind"]);
+  await git(fixture.worktreePath, ["checkout", "--detach", "HEAD~1"]);
+
+  const result = await disposablePrune(fixture);
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_reflog"]);
+});
+
 async function disposablePrune(fixture: WorktreeFixture) {
   return unwrap(await cleanupManagedWorktrees({
     store: fixture.store,
