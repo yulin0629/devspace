@@ -80,11 +80,13 @@
             "idleHours": {
               "default": 72,
               "type": "number",
-              "exclusiveMinimum": 0
+              "exclusiveMinimum": 0,
+              "maximum": 87600
             },
             "disposableIdleHours": {
               "type": "number",
-              "exclusiveMinimum": 0
+              "exclusiveMinimum": 0,
+              "maximum": 87600
             }
           },
           "additionalProperties": false

@@ -17,8 +17,9 @@ const workspacesConfigSchema = z.object({
   allowedRoots: z.array(z.string().trim().min(1)).default([]),
   worktreeRoot: z.string().trim().min(1).default("~/.devspace/worktrees"),
   worktreeRetention: z.object({
-    idleHours: z.number().positive().default(72),
-    disposableIdleHours: z.number().positive().optional(),
+    // Capped at ten years so every accepted value yields a valid Date cutoff.
+    idleHours: z.number().positive().max(87_600).default(72),
+    disposableIdleHours: z.number().positive().max(87_600).optional(),
   }).strict().prefault({}),
 }).strict().prefault({});
 
