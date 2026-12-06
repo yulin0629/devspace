@@ -301,6 +301,7 @@ type CleanupOutcome =
 // that a clean status does not show.
 const IN_PROGRESS_MARKERS = [
   "BISECT_LOG", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer",
+  "NOTES_MERGE_PARTIAL", "NOTES_MERGE_WORKTREE",
 ];
 
 async function gitOperationInProgress(worktreePath: string): Promise<boolean> {
@@ -323,21 +324,26 @@ async function hasHiddenIndexEntries(worktreePath: string): Promise<boolean> {
 }
 
 // A commit made here and then left behind survives only in this worktree's HEAD reflog, which removal deletes.
+// This worktree's private refs (refs/worktree/*) go with it, so they do not count as keeping a commit.
+// A reflog too long for the output buffer or command line counts as orphaned.
 async function reflogHasOrphans(worktreePath: string): Promise<boolean> {
-  const shas = (await git(["reflog", "show", "--format=%H", "HEAD"], worktreePath)).split("\n").filter(Boolean);
-  if (shas.length === 0) return false;
-  const orphans = await git(["rev-list", "--count", ...new Set(shas), "--not", "--all"], worktreePath);
-  return Number(orphans.trim()) > 0;
+  try {
+    const shas = (await git(["reflog", "show", "--format=%H", "HEAD"], worktreePath)).split("\n").filter(Boolean);
+    if (shas.length === 0) return false;
+    const orphans = await git(
+      ["rev-list", "--count", ...new Set(shas), "--not", "--exclude=refs/worktree/*", "--all"],
+      worktreePath,
+    );
+    return Number(orphans.trim()) > 0;
+  } catch {
+    return true;
+  }
 }
 
 // Managed worktrees start detached and restore detached; a branch checkout means someone is using it.
 async function onLocalBranch(worktreePath: string): Promise<boolean> {
-  try {
-    await git(["symbolic-ref", "-q", "HEAD"], worktreePath);
-    return true;
-  } catch {
-    return false;
-  }
+  // Prints nothing on a detached HEAD; a Git failure propagates instead of reading as detached.
+  return (await git(["branch", "--show-current"], worktreePath)).trim().length > 0;
 }
 
 // True when sha stays reachable after the worktree is removed; prefix narrows the refs searched.
@@ -420,7 +426,16 @@ async function cleanupManagedWorktree(input: {
 
     // Revalidate immediately before the only destructive filesystem operation.
     await assertManagedWorktreePath(worktreePath, input.worktreeRoot);
-    await git(["worktree", "remove", "--force", worktreePath], sourceRoot);
+    if (input.onlyIfDisposable) {
+      // Without --force Git refuses a tree that turned dirty after the checks above, or one holding submodules.
+      try {
+        await git(["worktree", "remove", worktreePath], sourceRoot);
+      } catch {
+        return { kind: "retained" } as const;
+      }
+    } else {
+      await git(["worktree", "remove", "--force", worktreePath], sourceRoot);
+    }
     return {
       kind: "removed",
       entry: { workspaceId: session.id, recoveryRef, recoverySha },

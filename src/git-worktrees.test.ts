@@ -446,6 +446,30 @@ test("disposable retention keeps a commit left only in the worktree reflog", asy
   assert.deepEqual(result.retained, ["ws_reflog"]);
 });
 
+test("disposable retention keeps a worktree holding an initialized submodule", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_submodule", {
+    beforeWorktree: async (sourceRoot, root) => {
+      const sub = join(root, "sub");
+      await mkdir(sub);
+      await writeFile(join(sub, "file.txt"), "sub\n");
+      await git(sub, ["init"]);
+      await git(sub, ["add", "."]);
+      await git(sub, ["-c", "user.email=s@example.com", "-c", "user.name=S", "commit", "-m", "sub"]);
+      await git(sourceRoot, ["-c", "protocol.file.allow=always", "submodule", "add", sub, "sub"]);
+      await git(sourceRoot, ["commit", "-m", "Add submodule"]);
+    },
+  });
+  await git(fixture.worktreePath, ["-c", "protocol.file.allow=always", "submodule", "update", "--init"]);
+  await git(join(fixture.worktreePath, "sub"), ["update-index", "--assume-unchanged", "file.txt"]);
+  await writeFile(join(fixture.worktreePath, "sub", "file.txt"), "hidden submodule edit\n");
+
+  const result = await disposablePrune(fixture);
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_submodule"]);
+  assert.equal(await pathExists(join(fixture.worktreePath, "sub", "file.txt")), true);
+});
+
 async function disposablePrune(fixture: WorktreeFixture) {
   return unwrap(await cleanupManagedWorktrees({
     store: fixture.store,
@@ -485,6 +509,7 @@ async function worktreeFixture(
   workspaceId: string,
   options: {
     gitignore?: string;
+    beforeWorktree?: (sourceRoot: string, root: string) => Promise<void>;
     createStore?: (stateDir: string) => SqliteWorkspaceStore;
   } = {},
 ): Promise<WorktreeFixture> {
@@ -502,6 +527,7 @@ async function worktreeFixture(
   await git(sourceRoot, ["config", "user.name", "DevSpace Test"]);
   await git(sourceRoot, ["add", "."]);
   await git(sourceRoot, ["commit", "-m", "Initial commit"]);
+  await options.beforeWorktree?.(sourceRoot, root);
   await git(sourceRoot, ["worktree", "add", "--detach", worktreePath, "HEAD"]);
 
   const store = options.createStore?.(stateDir) ?? new SqliteWorkspaceStore(stateDir);
