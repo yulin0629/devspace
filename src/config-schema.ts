@@ -16,6 +16,10 @@ const serverConfigSchema = z.object({
 const workspacesConfigSchema = z.object({
   allowedRoots: z.array(z.string().trim().min(1)).default([]),
   worktreeRoot: z.string().trim().min(1).default("~/.devspace/worktrees"),
+  worktreeRetention: z.object({
+    idleHours: z.number().positive().default(72),
+    disposableIdleHours: z.number().positive().optional(),
+  }).strict().prefault({}),
 }).strict().prefault({});
 
 const storageConfigSchema = z.object({

@@ -369,12 +369,14 @@ async function runStartupWorktreeCleanup(config: ServerConfig): Promise<void> {
 
     const result = cleanup.value;
     const preserved = result.removed.filter((entry) => entry.recoveryRef).length;
-    if (result.removed.length > 0 || result.missing.length > 0 || result.skipped.length > 0) {
+    if (result.removed.length > 0 || result.missing.length > 0 || result.skipped.length > 0
+      || result.retained.length > 0) {
       logEvent(config.logging, "info", "managed_worktree_cleanup", {
         removed: result.removed.length,
         recoveryRefs: preserved,
         missingSessions: result.missing.length,
         skippedUntracked: result.skipped.length,
+        retainedUnsafe: result.retained.length,
       });
     }
     for (const failure of result.failed) {
@@ -471,6 +473,9 @@ async function runWorktreesCommand(args: string[]): Promise<void> {
   if (result.skipped.length > 0) {
     console.log(`Skipped ${result.skipped.length} worktree${result.skipped.length === 1 ? "" : "s"} with untracked files.`);
   }
+  if (result.retained.length > 0) {
+    console.log(`Kept ${result.retained.length} worktree${result.retained.length === 1 ? "" : "s"} with changes or unpushed commits until full retention.`);
+  }
   for (const failure of result.failed) {
     console.warn(`Failed to prune ${failure.workspaceId}: ${failure.error.message}`);
   }
@@ -489,7 +494,7 @@ function printHelp(): void {
       "  devspace doctor          Show config, runtime, and native dependency status",
       "  devspace config get      Print persisted config",
       "  devspace config set publicBaseUrl <url|null>",
-      "  devspace worktrees prune Prune managed worktrees unused for 3 days",
+      "  devspace worktrees prune Prune idle managed worktrees (workspaces.worktreeRetention; default 3 days)",
       "  devspace show-changes <review-ref> [--json]",
       "  devspace agents targets [--json]  List usable subagent providers and profiles",
       "  devspace agents ls       List subagent sessions",

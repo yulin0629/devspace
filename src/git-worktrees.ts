@@ -70,6 +70,8 @@ export interface ManagedWorktreeCleanupResult {
     recoverySha?: string;
   }>;
   missing: string[];
+  /** Idle past the disposable cutoff only, but holding changes or unpushed commits: kept until the full retention. */
+  retained: string[];
   skipped: Array<{
     workspaceId: string;
     reason: "untracked_files";
@@ -142,19 +144,33 @@ export async function cleanupManagedWorktrees(input: {
   worktreeRoot: string;
   allowedRoots: string[];
   staleBefore: Date;
+  /**
+   * A later cutoff for worktrees whose removal loses nothing: no changes and HEAD at its base or on a
+   * remote-tracking ref. Worktrees idle past only this cutoff are otherwise kept until staleBefore.
+   */
+  disposableStaleBefore?: Date;
 }): Promise<BetterResult<ManagedWorktreeCleanupResult, WorkspaceStoreError>> {
   const result: ManagedWorktreeCleanupResult = {
     removed: [],
     missing: [],
+    retained: [],
     skipped: [],
     failed: [],
   };
 
-  const staleSessions = input.store.listStaleManagedWorktrees(input.staleBefore);
+  const cutoff = input.disposableStaleBefore && input.disposableStaleBefore > input.staleBefore
+    ? input.disposableStaleBefore
+    : input.staleBefore;
+  const staleSessions = input.store.listStaleManagedWorktrees(cutoff);
   if (staleSessions.isErr()) return staleSessions;
 
+  const fullCutoff = input.staleBefore.toISOString();
   for (const session of staleSessions.value) {
-    const cleaned = await cleanupManagedWorktree({ ...input, session });
+    const cleaned = await cleanupManagedWorktree({
+      ...input,
+      session,
+      onlyIfDisposable: session.lastUsedAt >= fullCutoff,
+    });
     if (cleaned.isErr()) {
       result.failed.push({
         workspaceId: session.id,
@@ -169,6 +185,9 @@ export async function cleanupManagedWorktrees(input: {
         break;
       case "missing":
         result.missing.push(session.id);
+        break;
+      case "retained":
+        result.retained.push(session.id);
         break;
       case "skipped":
         result.skipped.push({ workspaceId: session.id, reason: "untracked_files" });
@@ -275,13 +294,23 @@ type CleanupOutcome =
       entry: ManagedWorktreeCleanupResult["removed"][number];
     }
   | { kind: "missing" }
+  | { kind: "retained" }
   | { kind: "skipped" };
+
+async function onRemoteTrackingRef(sha: string, repo: string): Promise<boolean> {
+  const refs = await git(
+    ["for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)", "refs/remotes"],
+    repo,
+  );
+  return refs.trim().length > 0;
+}
 
 async function cleanupManagedWorktree(input: {
   session: WorkspaceSession;
   store: WorkspaceStore;
   worktreeRoot: string;
   allowedRoots: string[];
+  onlyIfDisposable?: boolean;
 }): Promise<BetterResult<CleanupOutcome, ManagedWorktreeFeatureError>> {
   const { session } = input;
 
@@ -306,6 +335,12 @@ async function cleanupManagedWorktree(input: {
 
     const hasTrackedChanges = status.trim().length > 0;
     const headSha = (await git(["rev-parse", "HEAD"], worktreePath)).trim();
+    if (input.onlyIfDisposable && (
+      hasTrackedChanges
+      || (headSha !== session.baseSha && !(await onRemoteTrackingRef(headSha, sourceRoot)))
+    )) {
+      return { kind: "retained" } as const;
+    }
     let recoverySha: string | undefined;
     let recoveryKind: WorkspaceRecoveryKind | undefined;
     if (hasTrackedChanges) {
@@ -342,7 +377,9 @@ async function cleanupManagedWorktree(input: {
     const deleted = input.store.deleteSession(session.id);
     return deleted.isErr() ? deleted : Result.ok(prepared.value);
   }
-  if (prepared.value.kind === "skipped") return Result.ok(prepared.value);
+  if (prepared.value.kind === "skipped" || prepared.value.kind === "retained") {
+    return Result.ok(prepared.value);
+  }
 
   const markedPruned = input.store.markSessionPruned(session.id, prepared.value.recoveryKind);
   if (markedPruned.isOk()) {

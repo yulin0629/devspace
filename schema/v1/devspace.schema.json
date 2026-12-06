@@ -72,6 +72,22 @@
           "default": "~/.devspace/worktrees",
           "type": "string",
           "minLength": 1
+        },
+        "worktreeRetention": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "idleHours": {
+              "default": 72,
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "disposableIdleHours": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

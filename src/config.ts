@@ -27,6 +27,8 @@ export interface ServerConfig {
   uiEnabled: boolean;
   stateDir: string;
   worktreeRoot: string;
+  /** Idle time before a managed worktree is pruned; omitted in hand-built configs, which keep the default. */
+  worktreeRetention?: { idleHours: number; disposableIdleHours?: number };
   artifactsEnabled: boolean;
   artifactMaxFileBytes: number;
   skillsEnabled: boolean;
@@ -83,6 +85,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     uiEnabled: stored.ui.enabled,
     stateDir: normalizePath(stored.storage.stateDir),
     worktreeRoot: normalizePath(stored.workspaces.worktreeRoot),
+    worktreeRetention: stored.workspaces.worktreeRetention,
     artifactsEnabled: stored.artifacts.enabled,
     artifactMaxFileBytes: stored.artifacts.maxFileBytes,
     skillsEnabled: stored.skills.enabled,

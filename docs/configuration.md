@@ -82,6 +82,27 @@ Omitted sections and keys use the defaults shown above. An empty
 `workspaces.allowedRoots` uses the current working directory. Unknown keys are
 rejected so spelling mistakes cannot silently alter behavior.
 
+### Managed worktree retention
+
+```jsonc
+"workspaces": {
+  "worktreeRetention": {
+    "idleHours": 72,
+    "disposableIdleHours": 1,
+  },
+},
+```
+
+`devspace serve` at startup and `devspace worktrees prune` remove managed
+worktrees idle for `idleHours` (default 72). Tracked changes are kept in a
+stash recovery ref and new commits in a HEAD recovery ref; worktrees with
+untracked files are skipped. `disposableIdleHours` (off by default) removes a
+worktree sooner when removal loses nothing: no tracked changes, and HEAD is at
+its base or on a remote-tracking ref. Other worktrees idle past only that cutoff
+are kept until `idleHours`. The server does not prune on a timer; schedule
+`devspace worktrees prune` (for example a systemd timer) on hosts that open many
+worktrees.
+
 ### Tool completion events
 
 `events.enabled` defaults to `false`; disabled observation creates no event

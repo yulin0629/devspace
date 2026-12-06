@@ -11,10 +11,13 @@ import {
   type WorkspaceStoreError,
 } from "./workspace-store.js";
 
+const HOUR_MS = 60 * 60 * 1000;
+
 export async function pruneStaleManagedWorktrees(
   config: ServerConfig,
   now = new Date(),
 ): Promise<BetterResult<ManagedWorktreeCleanupResult, WorkspaceStoreError>> {
+  const retention = config.worktreeRetention;
   const opened = createWorkspaceStoreResult(config.stateDir);
   if (opened.isErr()) return opened;
 
@@ -25,7 +28,12 @@ export async function pruneStaleManagedWorktrees(
       store: opened.value,
       worktreeRoot: config.worktreeRoot,
       allowedRoots: config.allowedRoots,
-      staleBefore: new Date(now.getTime() - DEFAULT_MANAGED_WORKTREE_RETENTION_MS),
+      staleBefore: new Date(now.getTime() - (retention?.idleHours !== undefined
+        ? retention.idleHours * HOUR_MS
+        : DEFAULT_MANAGED_WORKTREE_RETENTION_MS)),
+      disposableStaleBefore: retention?.disposableIdleHours !== undefined
+        ? new Date(now.getTime() - retention.disposableIdleHours * HOUR_MS)
+        : undefined,
     });
   } finally {
     closed = closeWorkspaceStoreResult(opened.value);

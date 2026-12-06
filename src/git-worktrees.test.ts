@@ -335,6 +335,60 @@ interface WorktreeFixture {
   store: SqliteWorkspaceStore;
 }
 
+test("disposable retention removes idle worktrees whose removal loses nothing", async (t) => {
+  const atBase = await worktreeFixture(t, "ws_disposable_base");
+  const pushed = await worktreeFixture(t, "ws_disposable_pushed");
+  await writeFile(join(pushed.worktreePath, "pushed.txt"), "pushed\n");
+  await git(pushed.worktreePath, ["add", "pushed.txt"]);
+  await git(pushed.worktreePath, ["commit", "-m", "Pushed change"]);
+  const pushedHead = await git(pushed.worktreePath, ["rev-parse", "HEAD"]);
+  await git(pushed.sourceRoot, ["update-ref", "refs/remotes/origin/main", pushedHead]);
+
+  for (const fixture of [atBase, pushed]) {
+    const result = unwrap(await cleanupManagedWorktrees({
+      store: fixture.store,
+      worktreeRoot: fixture.worktreeRoot,
+      allowedRoots: [fixture.root],
+      staleBefore: pastCutoff(),
+      disposableStaleBefore: futureCutoff(),
+    }));
+    assert.equal(result.removed.length, 1);
+    assert.equal(await pathExists(fixture.worktreePath), false);
+  }
+});
+
+test("disposable retention keeps idle worktrees with changes or unpushed commits", async (t) => {
+  const dirty = await worktreeFixture(t, "ws_retained_dirty");
+  await writeFile(join(dirty.worktreePath, "README.md"), "edited\n");
+  const unpushed = await worktreeFixture(t, "ws_retained_unpushed");
+  await writeFile(join(unpushed.worktreePath, "local.txt"), "local\n");
+  await git(unpushed.worktreePath, ["add", "local.txt"]);
+  await git(unpushed.worktreePath, ["commit", "-m", "Unpushed change"]);
+
+  for (const fixture of [dirty, unpushed]) {
+    const result = unwrap(await cleanupManagedWorktrees({
+      store: fixture.store,
+      worktreeRoot: fixture.worktreeRoot,
+      allowedRoots: [fixture.root],
+      staleBefore: pastCutoff(),
+      disposableStaleBefore: futureCutoff(),
+    }));
+    assert.equal(result.removed.length, 0);
+    assert.equal(result.retained.length, 1);
+    assert.equal(await pathExists(fixture.worktreePath), true);
+  }
+
+  const full = unwrap(await cleanupManagedWorktrees({
+    store: unpushed.store,
+    worktreeRoot: unpushed.worktreeRoot,
+    allowedRoots: [unpushed.root],
+    staleBefore: futureCutoff(),
+    disposableStaleBefore: futureCutoff(),
+  }));
+  assert.equal(full.removed.length, 1);
+  assert.ok(full.removed[0]?.recoveryRef);
+});
+
 async function worktreeFixture(
   t: TestContext,
   workspaceId: string,
@@ -377,6 +431,10 @@ async function worktreeFixture(
   });
 
   return { root, sourceRoot, worktreeRoot, worktreePath, store };
+}
+
+function pastCutoff(): Date {
+  return new Date(Date.now() - 60 * 60_000);
 }
 
 function futureCutoff(): Date {
