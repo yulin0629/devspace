@@ -389,6 +389,23 @@ test("disposable retention keeps idle worktrees with changes or unpushed commits
   assert.ok(full.removed[0]?.recoveryRef);
 });
 
+test("disposable retention keeps a worktree with a paused git operation", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_bisecting");
+  const gitDir = await git(fixture.worktreePath, ["rev-parse", "--path-format=absolute", "--git-dir"]);
+  await writeFile(join(gitDir, "BISECT_LOG"), "git bisect start\n");
+
+  const result = unwrap(await cleanupManagedWorktrees({
+    store: fixture.store,
+    worktreeRoot: fixture.worktreeRoot,
+    allowedRoots: [fixture.root],
+    staleBefore: pastCutoff(),
+    disposableStaleBefore: futureCutoff(),
+  }));
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_bisecting"]);
+});
+
 test("a worktree used after the stale query is kept", async (t) => {
   const fixture = await worktreeFixture(t, "ws_touched");
   const list = fixture.store.listStaleManagedWorktrees.bind(fixture.store);

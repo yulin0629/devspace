@@ -297,6 +297,19 @@ type CleanupOutcome =
   | { kind: "retained" }
   | { kind: "skipped" };
 
+// A paused bisect, rebase, merge, cherry-pick or revert keeps per-worktree state that a clean status does not show.
+const IN_PROGRESS_MARKERS = [
+  "BISECT_LOG", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
+];
+
+async function gitOperationInProgress(worktreePath: string): Promise<boolean> {
+  for (const marker of IN_PROGRESS_MARKERS) {
+    const path = (await git(["rev-parse", "--path-format=absolute", "--git-path", marker], worktreePath)).trim();
+    if (await pathExists(path)) return true;
+  }
+  return false;
+}
+
 async function onRemoteTrackingRef(sha: string, repo: string): Promise<boolean> {
   const refs = await git(
     ["for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)", "refs/remotes"],
@@ -339,6 +352,7 @@ async function cleanupManagedWorktree(input: {
     if (input.onlyIfDisposable && (
       hasTrackedChanges
       || (headSha !== session.baseSha && !(await onRemoteTrackingRef(headSha, sourceRoot)))
+      || await gitOperationInProgress(worktreePath)
     )) {
       return { kind: "retained" } as const;
     }
@@ -560,6 +574,18 @@ function sanitizePathSegment(value: string): string {
     .replace(/[^a-zA-Z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (typeof error === "object" && error && "code" in error && error.code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
 }
 
 async function isDirectory(path: string): Promise<boolean> {

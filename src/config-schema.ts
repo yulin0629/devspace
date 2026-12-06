@@ -20,7 +20,10 @@ const workspacesConfigSchema = z.object({
     // Capped at ten years so every accepted value yields a valid Date cutoff.
     idleHours: z.number().positive().max(87_600).default(72),
     disposableIdleHours: z.number().positive().max(87_600).optional(),
-  }).strict().prefault({}),
+  }).strict().refine(
+    (value) => value.disposableIdleHours === undefined || value.disposableIdleHours <= value.idleHours,
+    { message: "disposableIdleHours must not exceed idleHours", path: ["disposableIdleHours"] },
+  ).prefault({}),
 }).strict().prefault({});
 
 const storageConfigSchema = z.object({
