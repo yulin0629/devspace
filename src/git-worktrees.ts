@@ -312,9 +312,24 @@ async function gitOperationInProgress(worktreePath: string): Promise<boolean> {
 }
 
 // assume-unchanged (lowercase tag) and skip-worktree (S) entries can hide edits from git status.
+// A listing too large for the git output buffer counts as hidden, so the worktree waits for full retention.
 async function hasHiddenIndexEntries(worktreePath: string): Promise<boolean> {
-  const entries = await git(["ls-files", "-v"], worktreePath);
-  return entries.split("\n").some((line) => /^([a-z]|S) /.test(line));
+  try {
+    const entries = await git(["ls-files", "-v"], worktreePath);
+    return entries.split("\n").some((line) => /^([a-z]|S) /.test(line));
+  } catch {
+    return true;
+  }
+}
+
+// Managed worktrees start detached and restore detached; a branch checkout means someone is using it.
+async function onLocalBranch(worktreePath: string): Promise<boolean> {
+  try {
+    await git(["symbolic-ref", "-q", "HEAD"], worktreePath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // True when sha stays reachable after the worktree is removed; prefix narrows the refs searched.
@@ -363,6 +378,7 @@ async function cleanupManagedWorktree(input: {
       || !(await reachableFromRefs(headSha, sourceRoot, headSha === session.baseSha ? "refs" : "refs/remotes"))
       || await gitOperationInProgress(worktreePath)
       || await hasHiddenIndexEntries(worktreePath)
+      || await onLocalBranch(worktreePath)
     )) {
       return { kind: "retained" } as const;
     }

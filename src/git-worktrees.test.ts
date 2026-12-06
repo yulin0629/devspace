@@ -424,6 +424,16 @@ test("disposable retention keeps a base no other ref reaches", async (t) => {
   assert.deepEqual(result.retained, ["ws_orphan_base"]);
 });
 
+test("disposable retention keeps a worktree switched onto a branch", async (t) => {
+  const fixture = await worktreeFixture(t, "ws_branch");
+  await git(fixture.worktreePath, ["switch", "-c", "feature"]);
+
+  const result = await disposablePrune(fixture);
+
+  assert.equal(result.removed.length, 0);
+  assert.deepEqual(result.retained, ["ws_branch"]);
+});
+
 async function disposablePrune(fixture: WorktreeFixture) {
   return unwrap(await cleanupManagedWorktrees({
     store: fixture.store,
