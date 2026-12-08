@@ -48,6 +48,12 @@ jobs:
           if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+          # Ubuntu 26.04 also confines bwrap's children (profile unpriv_bwrap) without capabilities,
+          # so the sandbox's nested user namespace cannot write /proc/self/setgroups. Unload it.
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+          fi
+          sudo aa-status 2>/dev/null | grep -i -E 'bwrap|unpriv' || true
 
       - name: Typecheck
         run: pnpm typecheck
