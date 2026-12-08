@@ -50,10 +50,12 @@ jobs:
           fi
           # Ubuntu 26.04 also confines bwrap's children (profile unpriv_bwrap) without capabilities,
           # so the sandbox's nested user namespace cannot write /proc/self/setgroups. Unload it.
-          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+          # Only when the kernel has it loaded; an unload failure then stays fatal.
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ] &&
+            sudo grep -q -E '^(bwrap|unpriv_bwrap) ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
             sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+            echo "unloaded bwrap-userns-restrict"
           fi
-          sudo aa-status 2>/dev/null | grep -i -E 'bwrap|unpriv' || true
 
       - name: Typecheck
         run: pnpm typecheck
