@@ -44,6 +44,7 @@ import { ProcessSessionManager } from "./process-sessions.js";
 import { createReviewCheckpointManager } from "./review-checkpoints.js";
 import { conversationScopeIdFromRequestMeta } from "./request-meta.js";
 import { EventSpool } from "./events/spool.js";
+import { registerCodexRemote } from "./codex-remote.js";
 import { withEventObservation } from "./events/observation.js";
 import { shutdownHttpServer } from "./server-shutdown.js";
 import { formatPathForPrompt, formatSkillUri } from "./skills.js";
@@ -826,6 +827,8 @@ function registerMcpSurface(
       };
     },
   );
+
+  if (config.codexRemote) registerCodexRemote(trackedServer, workspaces, config.codexRemote, config.stateDir);
 
   toolSurface.register({
     server: registrationTarget,

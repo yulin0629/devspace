@@ -118,6 +118,61 @@
       },
       "additionalProperties": false
     },
+    "codexRemote": {
+      "description": "Opt in to one existing Codex Remote login and its authorized project directories.",
+      "type": "object",
+      "properties": {
+        "home": {
+          "type": "string",
+          "pattern": "^(?:~?\\/)"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "accountId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "environmentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gatewayGrants": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sandbox": {
+          "default": "read-only",
+          "type": "string",
+          "enum": [
+            "read-only",
+            "workspace-write"
+          ]
+        },
+        "roots": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:~?\\/)"
+          }
+        }
+      },
+      "required": [
+        "home",
+        "userId",
+        "accountId",
+        "environmentId",
+        "gatewayGrants",
+        "roots"
+      ],
+      "additionalProperties": false
+    },
     "tools": {
       "default": {},
       "type": "object",
